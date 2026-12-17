@@ -1,0 +1,76 @@
+:root {
+  --main-width: 780px;
+}
+
+body {
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+code, pre, kbd, samp {
+  font-family: "JetBrains Mono", "Cascadia Code", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.post-content {
+  font-size: 16.5px;
+  line-height: 1.82;
+}
+
+.post-content h2 {
+  margin-top: 2.1em;
+  margin-bottom: 0.75em;
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--border);
+}
+
+.post-content h3 {
+  margin-top: 1.5em;
+  margin-bottom: 0.55em;
+}
+
+.post-content table {
+  display: block;
+  width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  margin: 1.4em 0;
+  font-size: 0.92rem;
+}
+
+.post-content table th,
+.post-content table td {
+  border: 1px solid var(--border);
+  padding: 0.55em 0.8em;
+  text-align: left;
+}
+
+.post-content table thead th {
+  background: var(--code-bg);
+  font-weight: 600;
+}
+
+.post-content table tbody tr:nth-child(even) {
+  background: rgba(127, 127, 127, 0.05);
+}
+
+:root[data-theme="dark"] .post-content table thead th {
+  background: var(--entry);
+}
+
+.post-content blockquote {
+  border-inline-start: 3px solid var(--primary);
+  background: rgba(127, 127, 127, 0.06);
+  padding: 0.75em 1.1em;
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+
+.katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.45em 0.2em;
+}
+
+.toc {
+  font-size: 0.92rem;
+  border-radius: var(--radius);
+}

@@ -1,0 +1,116 @@
+name: Harvest LitLab Blog Draft to PR
+
+on:
+  repository_dispatch:
+    types:
+      - blog-draft-incoming
+  workflow_dispatch:
+    inputs:
+      date:
+        description: "Post date (YYYY-MM-DD)"
+        required: true
+        default: "2026-12-17"
+      slug:
+        description: "ASCII URL slug"
+        required: true
+        default: "smoke-test-pipeline"
+      title:
+        description: "Post title"
+        required: true
+        default: "Pipeline Smoke Test"
+      markdown:
+        description: "Markdown body or full YAML-frontmatter Markdown"
+        required: true
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: harvest-blog-draft
+  cancel-in-progress: false
+
+jobs:
+  create-draft-pr:
+    runs-on: ubuntu-latest
+    env:
+      HUGO_VERSION: 0.172.3
+      TZ: Asia/Shanghai
+    steps:
+      - name: Checkout repository with PaperMod submodule
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Setup Hugo Extended
+        uses: peaceiris/actions-hugo@v3
+        with:
+          hugo-version: ${{ env.HUGO_VERSION }}
+          extended: true
+
+      - name: Materialize and validate draft post
+        id: apply
+        env:
+          DRAFT_GZ_B64: ${{ github.event.client_payload.draft_gz_b64 }}
+          DISPATCH_DATE: ${{ inputs.date }}
+          DISPATCH_SLUG: ${{ inputs.slug }}
+          DISPATCH_TITLE: ${{ inputs.title }}
+          DISPATCH_MD: ${{ inputs.markdown }}
+        run: |
+          if [ "${{ github.event_name }}" = "repository_dispatch" ]; then
+            python3 scripts/apply_blog_draft.py \
+              --posts-dir content/posts \
+              --pr-body-file /tmp/pr_body.md \
+              --github-output "$GITHUB_OUTPUT"
+          else
+            printf '%s\n' "$DISPATCH_MD" > /tmp/raw_draft.md
+            python3 scripts/apply_blog_draft.py \
+              --raw-markdown-file /tmp/raw_draft.md \
+              --date "$DISPATCH_DATE" \
+              --slug "$DISPATCH_SLUG" \
+              --title "$DISPATCH_TITLE" \
+              --posts-dir content/posts \
+              --pr-body-file /tmp/pr_body.md \
+              --github-output "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify Hugo builds cleanly with the new draft
+        run: hugo --gc --minify
+
+      - name: Commit draft to dedicated PR branch
+        id: git
+        run: |
+          BRANCH="${{ steps.apply.outputs.branch_name }}"
+          POST_PATH="${{ steps.apply.outputs.post_path }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add "$POST_PATH"
+          if git diff --cached --quiet; then
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+            echo "No changes to commit."
+            exit 0
+          fi
+          git commit -m "draft(${{ steps.apply.outputs.post_date }}): add ${{ steps.apply.outputs.slug }}"
+          git push -f origin "$BRANCH"
+          echo "has_changes=true" >> "$GITHUB_OUTPUT"
+
+      - name: Create or update Pull Request
+        if: steps.git.outputs.has_changes == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BRANCH="${{ steps.apply.outputs.branch_name }}"
+          PR_TITLE="${{ steps.apply.outputs.pr_title }}"
+          EXISTING_PR="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$EXISTING_PR" ]; then
+            gh pr edit "$EXISTING_PR" --title "$PR_TITLE" --body-file /tmp/pr_body.md
+            echo "Updated PR #$EXISTING_PR"
+          else
+            gh pr create \
+              --base main \
+              --head "$BRANCH" \
+              --title "$PR_TITLE" \
+              --body-file /tmp/pr_body.md
+          fi

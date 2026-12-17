@@ -1,0 +1,85 @@
+name: Build and Deploy Hugo Site
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      HUGO_VERSION: 0.172.3
+      TZ: Asia/Shanghai
+    steps:
+      - name: Checkout repository with PaperMod submodule
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Run blog draft utility unit tests
+        run: python3 -m unittest -v scripts/test_apply_blog_draft.py
+
+      - name: Setup Hugo Extended
+        uses: peaceiris/actions-hugo@v3
+        with:
+          hugo-version: ${{ env.HUGO_VERSION }}
+          extended: true
+
+      - name: Setup GitHub Pages
+        if: github.event_name != 'pull_request'
+        id: pages
+        uses: actions/configure-pages@v5
+
+      - name: Build static site (PR check)
+        if: github.event_name == 'pull_request'
+        run: hugo --gc --minify
+
+      - name: Build static site (Pages deploy)
+        if: github.event_name != 'pull_request'
+        run: hugo --gc --minify --baseURL "${{ steps.pages.outputs.base_url }}/"
+
+      - name: Verify generated search index and core pages
+        run: |
+          test -f public/index.html
+          test -f public/index.json
+          test -f public/projects/index.html
+          test -f public/archives/index.html
+          test -f public/search/index.html
+          python3 -c 'import json; data = json.load(open("public/index.json", encoding="utf-8")); assert len(data) >= 1, "Empty index.json"'
+
+      - name: Upload Pages artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./public
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
