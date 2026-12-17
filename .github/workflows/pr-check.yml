@@ -1,0 +1,51 @@
+name: PR Build & Draft Validation
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-check-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    env:
+      HUGO_VERSION: 0.172.3
+      TZ: Asia/Shanghai
+    steps:
+      - name: Checkout repository with PaperMod submodule
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Run blog draft utility unit tests
+        run: python3 -m unittest -v scripts/test_apply_blog_draft.py
+
+      - name: Setup Hugo Extended
+        uses: peaceiris/actions-hugo@v3
+        with:
+          hugo-version: ${{ env.HUGO_VERSION }}
+          extended: true
+
+      - name: Build static site (PR check)
+        run: hugo --gc --minify
+
+      - name: Verify generated search index and core pages
+        run: |
+          test -f public/index.html
+          test -f public/index.json
+          test -f public/projects/index.html
+          test -f public/archives/index.html
+          test -f public/search/index.html
+          python3 -c 'import json; data = json.load(open("public/index.json", encoding="utf-8")); assert len(data) >= 1, "Empty index.json"'

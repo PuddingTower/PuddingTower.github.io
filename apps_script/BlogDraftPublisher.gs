@@ -114,13 +114,52 @@ function stripQuotes_(val) {
   return s;
 }
 
-function extractMarkdownDraft(rawText, docTitle) {
-  let text = String(rawText || '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').trim();
-  const fenceMatch = text.match(/^```(?:markdown|md|yaml)?[ \t]*\n([\s\S]*?)\n?```\s*$/i);
-  if (fenceMatch && fenceMatch[1].trim().startsWith('---')) {
-    text = fenceMatch[1].trim();
-  }
+function normalizeLineBreaks_(rawText) {
+  return String(rawText || '')
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/[\r\u000b\u000c\u0085\u2028\u2029]/g, '\n');
+}
 
+function stripOuterFenceIfFrontmatter_(text) {
+  const trimmed = normalizeLineBreaks_(text).trim();
+  const fenceMatch = trimmed.match(/^```(?:markdown|md|yaml)?[ \t]*\n([\s\S]*?)\n?```\s*$/i);
+  if (fenceMatch && fenceMatch[1].trim().startsWith('---')) {
+    return fenceMatch[1].trim();
+  }
+  return trimmed;
+}
+
+function hasFrontmatterDelimiters_(text) {
+  const unwrapped = stripOuterFenceIfFrontmatter_(text);
+  return /^---\s*\n[\s\S]*?\n---(?:\s*\n|$)/.test(unwrapped);
+}
+
+function readGoogleDocText_(docId) {
+  const bodyText = normalizeLineBreaks_(DocumentApp.openById(docId).getBody().getText() || '');
+  if (hasFrontmatterDelimiters_(bodyText)) {
+    return bodyText;
+  }
+  // Fallback: Google Docs may render '---' as HorizontalRule (empty in getText()) or store tabs;
+  // plain-text Drive export preserves literal '---' lines and uses the already-authorized OAuth token.
+  const exportUrl = 'https://docs.google.com/document/d/' + docId + '/export?format=txt';
+  const resp = UrlFetchApp.fetch(exportUrl, {
+    method: 'get',
+    headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+    muteHttpExceptions: true,
+  });
+  if (resp.getResponseCode() === 200) {
+    const exported = normalizeLineBreaks_(resp.getContentText('UTF-8') || '');
+    if (exported.trim()) {
+      Logger.log('[sync] Used Drive plain-text export fallback for doc ' + docId);
+      return exported;
+    }
+  }
+  return bodyText;
+}
+
+function extractMarkdownDraft(rawText, docTitle) {
+  const text = stripOuterFenceIfFrontmatter_(rawText);
   const fmMatch = text.match(/^---\s*\n([\s\S]*?)\n---\s*(?:\n([\s\S]*))?$/);
   if (!fmMatch) {
     throw new Error('Missing YAML frontmatter delimited by ---.');
@@ -235,7 +274,7 @@ function syncBlogDraftsToGitHub() {
 
     let bodyText = '';
     try {
-      bodyText = DocumentApp.openById(docId).getBody().getText() || '';
+      bodyText = readGoogleDocText_(docId);
     } catch (err) {
       Logger.log('[sync] Skip unreadable doc ' + docTitle + ': ' + err);
       continue;

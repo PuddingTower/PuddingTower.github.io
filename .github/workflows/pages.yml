@@ -4,9 +4,6 @@ on:
   push:
     branches:
       - main
-  pull_request:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
@@ -16,7 +13,7 @@ permissions:
 
 concurrency:
   group: pages-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 defaults:
   run:
@@ -45,16 +42,10 @@ jobs:
           extended: true
 
       - name: Setup GitHub Pages
-        if: github.event_name != 'pull_request'
         id: pages
         uses: actions/configure-pages@v5
 
-      - name: Build static site (PR check)
-        if: github.event_name == 'pull_request'
-        run: hugo --gc --minify
-
       - name: Build static site (Pages deploy)
-        if: github.event_name != 'pull_request'
         run: hugo --gc --minify --baseURL "${{ steps.pages.outputs.base_url }}/"
 
       - name: Verify generated search index and core pages
@@ -67,13 +58,11 @@ jobs:
           python3 -c 'import json; data = json.load(open("public/index.json", encoding="utf-8")); assert len(data) >= 1, "Empty index.json"'
 
       - name: Upload Pages artifact
-        if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3
         with:
           path: ./public
 
   deploy:
-    if: github.event_name != 'pull_request'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

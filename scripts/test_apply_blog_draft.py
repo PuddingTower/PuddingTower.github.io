@@ -88,6 +88,12 @@ class ApplyBlogDraftTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             apply_blog_draft.process_draft("# No frontmatter\n\n" + SAMPLE_BODY)
 
+    def test_vertical_tab_soft_breaks_normalized(self) -> None:
+        raw = "---\u000btitle: \"软换行测试\"\u000bdate: 2026-12-17\u000bslug: soft-break\u000b---\u000b\u000b" + SAMPLE_BODY
+        res = apply_blog_draft.process_draft(raw)
+        self.assertEqual(res["slug"], "soft-break")
+        self.assertIn('title: "软换行测试"', res["normalized_markdown"])
+
     def test_too_short_body_raises(self) -> None:
         with self.assertRaises(ValueError):
             apply_blog_draft.process_draft('---\ntitle: "Too Short"\ndate: 2026-12-17\n---\n\n太短了。\n')

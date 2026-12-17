@@ -37,7 +37,7 @@ def scan_secrets(text: str) -> None:
 
 def unwrap_outer_markdown_fence(text: str) -> str:
     """Strip a single outer markdown/yaml code fence if the entire document was wrapped."""
-    cleaned = text.replace("\r\n", "\n").lstrip("\ufeff").strip()
+    cleaned = re.sub(r"[\r\u000b\u000c\u0085\u2028\u2029]", "\n", text.replace("\r\n", "\n")).lstrip("\ufeff").strip()
     match = re.match(r"^```(?:markdown|md|yaml)?[ \t]*\n([\s\S]*?)\n?```\s*$", cleaned, re.IGNORECASE)
     if match:
         inner = match.group(1).strip()
