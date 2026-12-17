@@ -27,36 +27,44 @@ function setupAll() {
   Logger.log('[setupAll] BlogDraftPublisher ready (5-minute trigger active).');
 }
 
-function findTokenFileInDrive_() {
-  const rootPreferred = DriveApp.getFilesByName('github_token_PuddingTower.json');
-  if (rootPreferred.hasNext()) {
-    return { file: rootPreferred.next(), name: 'github_token_PuddingTower.json' };
+function readTokenFromFile_(file, name) {
+  const cred = JSON.parse(file.getBlob().getDataAsString('UTF-8'));
+  const token = String(cred.token || cred.github_token || cred.pat || '').trim();
+  if (!token) {
+    throw new Error('Token field missing in ' + name);
   }
+  return token;
+}
+
+function listTokenCandidatesInDrive_() {
+  const out = [];
+  const seenIds = new Set();
+  const pushFile = (f, label) => {
+    const id = typeof f.getId === 'function' ? f.getId() : label + ':' + out.length;
+    if (seenIds.has(id)) return;
+    seenIds.add(id);
+    out.push({ file: f, name: label });
+  };
+
+  const blogSpecific = DriveApp.getFilesByName('github_token_blog.json');
+  while (blogSpecific.hasNext()) pushFile(blogSpecific.next(), 'github_token_blog.json');
+
   const folders = DriveApp.getFoldersByName('project_TrendTradingBacktest');
   while (folders.hasNext()) {
     const it = folders.next().getFilesByName('github_token_trend_trading_backtest.json');
-    if (it.hasNext()) {
-      return { file: it.next(), name: 'github_token_trend_trading_backtest.json' };
-    }
+    while (it.hasNext()) pushFile(it.next(), 'project_TrendTradingBacktest/github_token_trend_trading_backtest.json');
   }
-  const fallback = DriveApp.getFilesByName('github_token_trend_trading_backtest.json');
-  if (fallback.hasNext()) {
-    return { file: fallback.next(), name: 'github_token_trend_trading_backtest.json' };
-  }
-  return null;
+
+  const anyTrend = DriveApp.getFilesByName('github_token_trend_trading_backtest.json');
+  while (anyTrend.hasNext()) pushFile(anyTrend.next(), 'github_token_trend_trading_backtest.json');
+
+  const rootPudding = DriveApp.getFilesByName('github_token_PuddingTower.json');
+  while (rootPudding.hasNext()) pushFile(rootPudding.next(), 'github_token_PuddingTower.json');
+
+  return out;
 }
 
-function bootstrapTokenFromDrive() {
-  const props = PropertiesService.getScriptProperties();
-  const found = findTokenFileInDrive_();
-  if (!found) {
-    throw new Error('Could not find github_token_PuddingTower.json or github_token_trend_trading_backtest.json in Google Drive.');
-  }
-  const cred = JSON.parse(found.file.getBlob().getDataAsString('UTF-8'));
-  const token = String(cred.token || cred.github_token || cred.pat || '').trim();
-  if (!token) {
-    throw new Error('Token field missing in ' + found.name);
-  }
+function verifyTokenRepoAccess_(token, sourceName) {
   const res = UrlFetchApp.fetch(`https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}`, {
     method: 'get',
     headers: {
@@ -68,14 +76,37 @@ function bootstrapTokenFromDrive() {
     muteHttpExceptions: true,
   });
   if (res.getResponseCode() !== 200) {
-    throw new Error('GitHub token check failed on ' + REPO_OWNER + '/' + REPO_NAME + ': HTTP ' + res.getResponseCode());
+    return { ok: false, reason: 'HTTP ' + res.getResponseCode() };
   }
   const repo = JSON.parse(res.getContentText());
   if (!repo.permissions || !repo.permissions.push) {
-    throw new Error('GitHub token in ' + found.name + ' lacks push permission on ' + REPO_OWNER + '/' + REPO_NAME);
+    return { ok: false, reason: 'lacks push permission on ' + REPO_OWNER + '/' + REPO_NAME };
   }
-  props.setProperty('GITHUB_TOKEN', token);
-  Logger.log('[bootstrapTokenFromDrive] Verified push access via ' + found.name + ' and stored GITHUB_TOKEN.');
+  return { ok: true, sourceName };
+}
+
+function bootstrapTokenFromDrive() {
+  const props = PropertiesService.getScriptProperties();
+  const candidates = listTokenCandidatesInDrive_();
+  if (!candidates.length) {
+    throw new Error('Could not find github_token_blog.json, github_token_trend_trading_backtest.json, or github_token_PuddingTower.json in Google Drive.');
+  }
+  const errors = [];
+  for (const cand of candidates) {
+    try {
+      const token = readTokenFromFile_(cand.file, cand.name);
+      const check = verifyTokenRepoAccess_(token, cand.name);
+      if (check.ok) {
+        props.setProperties({ GITHUB_TOKEN: token, GITHUB_TOKEN_SOURCE: cand.name });
+        Logger.log('[bootstrapTokenFromDrive] Verified push access via ' + cand.name + ' and stored GITHUB_TOKEN.');
+        return;
+      }
+      errors.push(cand.name + ': ' + check.reason);
+    } catch (err) {
+      errors.push(cand.name + ': ' + err);
+    }
+  }
+  throw new Error('No candidate Drive token passed repo check: ' + errors.join(' | '));
 }
 
 function installTrigger() {
@@ -236,9 +267,25 @@ function saveHashQueue(props, arr, meta) {
   });
 }
 
+function postDispatch_(token, payloadJson) {
+  const url = `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/dispatches`;
+  return UrlFetchApp.fetch(url, {
+    method: 'post',
+    contentType: 'application/json',
+    headers: {
+      Authorization: 'Bearer ' + token,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'BlogDraftPublisher/1.0',
+    },
+    payload: payloadJson,
+    muteHttpExceptions: true,
+  });
+}
+
 function syncBlogDraftsToGitHub() {
   const props = PropertiesService.getScriptProperties();
-  const token = props.getProperty('GITHUB_TOKEN');
+  let token = props.getProperty('GITHUB_TOKEN');
   if (!token) {
     throw new Error('GITHUB_TOKEN missing in ScriptProperties. Run setupAll() once first.');
   }
@@ -321,31 +368,56 @@ function syncBlogDraftsToGitHub() {
       Utilities.sleep(10000);
     }
 
-    const url = `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/dispatches`;
-    const resp = UrlFetchApp.fetch(url, {
-      method: 'post',
-      contentType: 'application/json',
-      headers: {
-        Authorization: 'Bearer ' + token,
-        Accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28',
-        'User-Agent': 'BlogDraftPublisher/1.0',
+    const payloadJson = JSON.stringify({
+      event_type: DISPATCH_EVENT,
+      client_payload: {
+        date: draft.date,
+        slug: draft.slug,
+        doc_id: docId,
+        doc_title: docTitle,
+        sha256: hash,
+        draft_gz_b64: gzB64,
       },
-      payload: JSON.stringify({
-        event_type: DISPATCH_EVENT,
-        client_payload: {
-          date: draft.date,
-          slug: draft.slug,
-          doc_id: docId,
-          doc_title: docTitle,
-          sha256: hash,
-          draft_gz_b64: gzB64,
-        },
-      }),
-      muteHttpExceptions: true,
     });
 
-    const status = resp.getResponseCode();
+    let resp = postDispatch_(token, payloadJson);
+    let status = resp.getResponseCode();
+    if (status === 403) {
+      const tried = [props.getProperty('GITHUB_TOKEN_SOURCE') || 'cached_GITHUB_TOKEN'];
+      const candidates = listTokenCandidatesInDrive_();
+      for (const cand of candidates) {
+        try {
+          const altToken = readTokenFromFile_(cand.file, cand.name);
+          if (!altToken || altToken === token) continue;
+          tried.push(cand.name);
+          const altResp = postDispatch_(altToken, payloadJson);
+          if (altResp.getResponseCode() === 204) {
+            token = altToken;
+            props.setProperties({ GITHUB_TOKEN: altToken, GITHUB_TOKEN_SOURCE: cand.name });
+            Logger.log('[sync] Switched to working dispatch token: ' + cand.name);
+            resp = altResp;
+            status = 204;
+            break;
+          }
+          resp = altResp;
+          status = altResp.getResponseCode();
+        } catch (err) {
+          tried.push(cand.name + '(' + err + ')');
+        }
+      }
+      if (status !== 204) {
+        throw new Error(
+          'GitHub repository_dispatch failed (HTTP ' + status + ') across tokens [' +
+            tried.join(', ') +
+            ']. Ensure the PAT grants Contents: Read and write on ' +
+            REPO_OWNER +
+            '/' +
+            REPO_NAME +
+            '. Detail: ' +
+            resp.getContentText().slice(0, 300)
+        );
+      }
+    }
     if (status !== 204) {
       throw new Error('GitHub repository_dispatch failed for ' + docTitle + ': HTTP ' + status + ' ' + resp.getContentText().slice(0, 400));
     }
